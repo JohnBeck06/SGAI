@@ -23,17 +23,26 @@ const launchBrowser = async () => {
   return browser;
 };
 
-const gotoWithRetry = async (page, url, retries = 3) => {
+const gotoWithRetry = async (page, url, retries = 3, delay = 1000) => {
   for (let i = 0; i < retries; i++) {
     try {
-      await page.goto(url, { waitUntil: 'domcontentloaded' });
+      await page.goto(url, { waitUntil: 'networkidle2', timeout: 10000 });
       if (await page.content()) return;
     } catch (error) {
-      console.warn(`ERROR`);
+      console.warn(`Retry ${i + 1} for ${url} failed.`);
+      await new Promise(resolve => setTimeout(resolve, delay));
     }
   }
   throw new Error(`Failed to load ${url} after ${retries} retries.`);
 };
+
+
+const createPageWithDelay = async (browser, delay = 1000) => {
+  const page = await browser.newPage();
+  await new Promise(resolve => setTimeout(resolve, delay));
+  return page;
+};
+
 
 
 const getPlayerGameLogUrl = async (browser, team) => {
@@ -48,7 +57,7 @@ const getPlayerGameLogUrl = async (browser, team) => {
     const teamURL = `https://www.basketball-reference.com/teams/${team.toUpperCase()}/2025.html`;
 
     await gotoWithRetry(page, teamURL);
-    await page.waitForSelector("#roster tbody tr td:nth-child(2) a", { timeout: 10000 });
+    await page.waitForSelector("#roster tbody tr td:nth-child(2) a", { timeout: 1000 });
 
     const players = await page.evaluate(() => {
       const playerElements = [...document.querySelectorAll("#roster tbody tr td:nth-child(2) a")];
@@ -78,33 +87,54 @@ const extractStatGenLog = async (page, stat) => {
 
 const getTeamGameStats = async (browser, team) => {
   try {
-    const page = await browser.newPage();
-    await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36');
-    await page.setExtraHTTPHeaders({
-        'Accept-Language': 'en-US,en;q=0.9',
-        'Referer': 'https://www.google.com/'
-    });
+      const page = await createPageWithDelay(browser);
 
-    const teamURL = `https://www.basketball-reference.com/teams/${team.toUpperCase()}/2025.html`;
+      await page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.0.0 Safari/537.36');
+      await page.setExtraHTTPHeaders({
+          'Accept-Language': 'en-US,en;q=0.9',
+          'Referer': 'https://www.google.com/'
+      });
 
-    await gotoWithRetry(page, teamURL);
-    await page.waitForSelector("#meta > div:nth-child(2) > p:nth-child(10)", { timeout: 10000 });
+      const teamURL = `https://www.basketball-reference.com/teams/${team.toUpperCase()}/2025.html`;
 
-    const players = await page.evaluate(() => {
-      return [...document.querySelectorAll("#meta > div:nth-child(2) > p:nth-child(10)")].map(el => el.textContent.trim());
-    });
+      await gotoWithRetry(page, teamURL);
 
-    await page.close();
-    return players;
+      // Replace page.waitForTimeout with a standard timeout
+      await new Promise(resolve => setTimeout(resolve, 2000)); // 2-second delay
+
+      const stats = await page.evaluate(() => {
+          const extractNumber = (text) => parseFloat(text.replace(/[^0-9.-]+/g, "")) || null;
+
+          // Extract team name directly from the page header
+          const teamName = document.querySelector("#meta div h1 span")?.textContent?.trim() || "Unknown Team";
+
+          // Locate the correct paragraphs containing SRS, Pace, Off Rtg, Def Rtg, Net Rtg
+          const metaElements = [...document.querySelectorAll("#meta > div:nth-child(2) > p")].map(el => el.textContent.trim());
+          
+          const srsMatch = metaElements.find(el => el.includes("SRS:"))?.match(/SRS: ([\d.-]+)/);
+          const paceMatch = metaElements.find(el => el.includes("Pace:"))?.match(/Pace: ([\d.-]+)/);
+          const offRtgMatch = metaElements.find(el => el.includes("Off Rtg:"))?.match(/Off Rtg: ([\d.-]+)/);
+          const defRtgMatch = metaElements.find(el => el.includes("Def Rtg:"))?.match(/Def Rtg: ([\d.-]+)/);
+          const netRtgMatch = metaElements.find(el => el.includes("Net Rtg:"))?.match(/Net Rtg: ([\d.-]+)/);
+
+          return {
+              srs: extractNumber(srsMatch?.[1] || ""),
+              pace: extractNumber(paceMatch?.[1] || ""),
+              off_rtg: extractNumber(offRtgMatch?.[1] || ""),
+              def_rtg: extractNumber(defRtgMatch?.[1] || ""),
+          };
+      });
+
+      console.log(`Stats for ${team}:`, stats); // Log the stats for each team
+
+      await page.close();
+      return stats;
 
   } catch (error) {
-    console.error("Error in getTeamGameStats:", error);
-    return null;
+      console.error("Error in getTeamGameStats:", error);
+      return null;
   }
 };
-
-
-
 
 
 
@@ -136,7 +166,7 @@ const processPlayer = async (browser, team) => {
 
 
 
-      const page = await browser.newPage();
+      const page = await createPageWithDelay(browser);
       await page.goto(player_URL, { waitUntil: 'domcontentloaded' });
 
       const statsToExtract = [
@@ -236,7 +266,7 @@ const processPlayer = async (browser, team) => {
 
 
 const getOppTeamStats = async (browser, team, targetPlayer) => {
-  const pageA = await browser.newPage();
+  const pageA = await createPageWithDelay(browser);
 
   try {
     let totalTeamPlayerStats = await processPlayer(browser, team);
@@ -252,28 +282,41 @@ const getOppTeamStats = async (browser, team, targetPlayer) => {
 
     let targetPlayerOpps = targetPlayerOnlyStats[0].opp_teams;
 
-    let oppTeamStats = [];
-      
+    // Initialize arrays for each stat
+    let aggregatedStats = {
+      opp_srs: [],
+      opp_pace: [],
+      opp_off_rtg: [],
+      opp_def_rtg: []
+    };
+
     for (let i = 0; i < targetPlayerOpps.length; i++) {
       try {
         const teamStats = await getTeamGameStats(browser, targetPlayerOpps[i]);
-        oppTeamStats.push({
-          opponent: targetPlayerOpps[i],
-          stats: teamStats
-        });
+
+        if (teamStats) {
+          // Push each stat into its respective array
+          aggregatedStats.opp_srs.push(teamStats.srs?.toString() ?? "null");
+          aggregatedStats.opp_pace.push(teamStats.pace?.toString() ?? "null");
+          aggregatedStats.opp_off_rtg.push(teamStats.off_rtg?.toString() ?? "null");
+          aggregatedStats.opp_def_rtg.push(teamStats.def_rtg?.toString() ?? "null");
+        } else {
+          console.warn(`No stats found for opponent ${targetPlayerOpps[i]}`);
+        }
+
       } catch (error) {
         console.error(`Error fetching stats for opponent ${targetPlayerOpps[i]}:`, error);
       }
     }
 
-    targetPlayerOnlyStats[0].opp_team_stats = oppTeamStats;
+    // Assign the aggregated stats to the target player's data
+    targetPlayerOnlyStats[0].opp_team_stats = aggregatedStats;
 
     const combinedStats = [
       { team_stats: totalTeamPlayerStats },
       { target_player_stats: targetPlayerOnlyStats[0] }
     ];
 
-    // Only one log here
     console.log("Combined Stats:", combinedStats);
 
     return combinedStats;
