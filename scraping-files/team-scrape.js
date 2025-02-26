@@ -23,10 +23,10 @@ const launchBrowser = async () => {
   return browser;
 };
 
-const gotoWithRetry = async (page, url, retries = 3, delay = 1000) => {
+const gotoWithRetry = async (page, url, retries = 3, delay = 500) => {
   for (let i = 0; i < retries; i++) {
     try {
-      await page.goto(url, { waitUntil: 'networkidle2', timeout: 10000 });
+      await page.goto(url, { waitUntil: 'networkidle2', timeout: 30000 });
       if (await page.content()) return;
     } catch (error) {
       console.warn(`Retry ${i + 1} for ${url} failed.`);
@@ -37,7 +37,7 @@ const gotoWithRetry = async (page, url, retries = 3, delay = 1000) => {
 };
 
 
-const createPageWithDelay = async (browser, delay = 1000) => {
+const createPageWithDelay = async (browser, delay = 3000) => {
   const page = await browser.newPage();
   await new Promise(resolve => setTimeout(resolve, delay));
   return page;
@@ -57,7 +57,7 @@ const getPlayerGameLogUrl = async (browser, team) => {
     const teamURL = `https://www.basketball-reference.com/teams/${team.toUpperCase()}/2025.html`;
 
     await gotoWithRetry(page, teamURL);
-    await page.waitForSelector("#roster tbody tr td:nth-child(2) a", { timeout: 1000 });
+    await page.waitForSelector("#roster tbody tr td:nth-child(2) a", { timeout: 10000 });
 
     const players = await page.evaluate(() => {
       const playerElements = [...document.querySelectorAll("#roster tbody tr td:nth-child(2) a")];
@@ -112,9 +112,13 @@ const getTeamGameStats = async (browser, team) => {
           const metaElements = [...document.querySelectorAll("#meta > div:nth-child(2) > p")].map(el => el.textContent.trim());
           
           const srsMatch = metaElements.find(el => el.includes("SRS:"))?.match(/SRS: ([\d.-]+)/);
+
           const paceMatch = metaElements.find(el => el.includes("Pace:"))?.match(/Pace: ([\d.-]+)/);
+
           const offRtgMatch = metaElements.find(el => el.includes("Off Rtg:"))?.match(/Off Rtg: ([\d.-]+)/);
+
           const defRtgMatch = metaElements.find(el => el.includes("Def Rtg:"))?.match(/Def Rtg: ([\d.-]+)/);
+
           const netRtgMatch = metaElements.find(el => el.includes("Net Rtg:"))?.match(/Net Rtg: ([\d.-]+)/);
 
           return {
@@ -135,7 +139,6 @@ const getTeamGameStats = async (browser, team) => {
       return null;
   }
 };
-
 
 
 /**
@@ -273,13 +276,6 @@ const getOppTeamStats = async (browser, team, targetPlayer) => {
 
     let targetPlayerOnlyStats = totalTeamPlayerStats.filter(player => player.player_name === targetPlayer);
 
-    if (!targetPlayerOnlyStats.length) {
-      console.error(`No stats found for player ${targetPlayer}`);
-      return;
-    }
-
-    totalTeamPlayerStats = totalTeamPlayerStats.filter(player => player.player_name !== targetPlayer);
-
     let targetPlayerOpps = targetPlayerOnlyStats[0].opp_teams;
 
     // Initialize arrays for each stat
@@ -297,8 +293,11 @@ const getOppTeamStats = async (browser, team, targetPlayer) => {
         if (teamStats) {
           // Push each stat into its respective array
           aggregatedStats.opp_srs.push(teamStats.srs?.toString() ?? "null");
+
           aggregatedStats.opp_pace.push(teamStats.pace?.toString() ?? "null");
+
           aggregatedStats.opp_off_rtg.push(teamStats.off_rtg?.toString() ?? "null");
+          
           aggregatedStats.opp_def_rtg.push(teamStats.def_rtg?.toString() ?? "null");
         } else {
           console.warn(`No stats found for opponent ${targetPlayerOpps[i]}`);
@@ -310,10 +309,10 @@ const getOppTeamStats = async (browser, team, targetPlayer) => {
     }
 
     // Assign the aggregated stats to the target player's data
-    targetPlayerOnlyStats[0].opp_team_stats = aggregatedStats;
+
+    Object.assign(targetPlayerOnlyStats[0], aggregatedStats);
 
     const combinedStats = [
-      { team_stats: totalTeamPlayerStats },
       { target_player_stats: targetPlayerOnlyStats[0] }
     ];
 
@@ -351,21 +350,19 @@ const exportFinalData = async (browser, team, targetPlayer) => {
   try {
     const finalData = await getOppTeamStats(browser, team, targetPlayer);
 
-    if (!finalData) {
-      console.error("No data to save.");
+    if (!finalData || !finalData.length || !finalData[0].target_player_stats) {
+      console.error("No valid data to save.");
       return;
     }
 
-    // Destructure the finalData into team and target player data
-    const [teamStats, targetPlayerStats] = finalData;
+    // Extract the target player stats from the returned array
+    const targetPlayerStats = finalData[0].target_player_stats;
 
-    // File paths
-    const teamFileName = `./json-files/${team}_team_stats.json`;
-    const playerFileName = `./json-files/${targetPlayerStats.target_player_stats.player_name.replace(/\s+/g, '_')}_stats.json`;
+    // Generate the file path with a sanitized player name
+    const playerFileName = `./json-files/${targetPlayerStats.player_name.replace(/\s+/g, '_')}_stats.json`;
 
-    // Save data into separate files
-    saveDataAsJSON(teamStats.team_stats, teamFileName);
-    saveDataAsJSON(targetPlayerStats.target_player_stats, playerFileName);
+    // Save data to a JSON file
+    saveDataAsJSON(targetPlayerStats, playerFileName);
 
   } catch (error) {
     console.error("Error exporting final data:", error);
@@ -374,6 +371,6 @@ const exportFinalData = async (browser, team, targetPlayer) => {
 
 const browsera = await launchBrowser();
 
-await exportFinalData(browsera, "LAL", "LeBron James");
+await exportFinalData(browsera, "ATL", "Trae Young");
 
 await browser.close();
