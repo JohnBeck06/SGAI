@@ -1,1 +1,18 @@
 node_modules/
+# Ignore virtual environment directories
+venv/
+.env/
+
+# Ignore pip cache and distribution files
+*.pyc
+__pycache__/
+*.pyo
+*.pyd
+*.whl
+*.egg-info/
+dist/
+build/
+
+# Ignore requirements files (if needed)
+# requirements.txt
+# requirements-dev.txt
