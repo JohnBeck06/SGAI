@@ -8,7 +8,7 @@ let browser;
 const launchBrowser = async () => {
   if (!browser) {
     browser = await puppeteer.launch({
-      headless: true, // Set to true for headless mode
+      headless: false, // Set to true for headless mode
       args: [
         '--no-sandbox',
         '--disable-setuid-sandbox',
@@ -51,48 +51,71 @@ const extractStatGenLog = async (page, stat) => {
     }, stat);
 };
 
+
 const processPlayer = async (browser, team, playerName, year) => {
   try {
-    const playerURL = await getPlayerGameLogUrl(browser, team, playerName, year);
+      const playerURL = await getPlayerGameLogUrl(browser, team, playerName, year);
 
-    if (!playerURL) {
-      console.error(`Player ${playerName} not found for year ${year}.`);
-      return null;
-    }
+      if (!playerURL) {
+          console.error(`Player ${playerName} not found for year ${year}.`);
+          return null;
+      }
 
-    const page = await browser.newPage();
-    await page.goto(playerURL, { waitUntil: 'domcontentloaded' });
+      const playerAdvUrl = playerURL.replace(`/gamelog/${year}`, `/gamelog-advanced/${year}`);
 
-    const statsToExtract = [
-      "pts", "ast", "trb", "orb", "drb", "stl", "blk", "tov", "pf", "game_score",
-      "fga", "fg3a", "fta", "fg_pct", "fg3_pct", "ft_pct",
-      "opp_id", "mp", "game_season", "date_game", "game_location"
-    ];
+      const page = await browser.newPage();
+      await page.goto(playerURL, { waitUntil: 'networkidle2' });
 
-    const extractedStats = await Promise.all(
-      statsToExtract.map(stat => extractStatGenLog(page, stat))
-    );
+      const statsToExtract = [
+          "pts", "ast", "trb", "orb", "drb", "stl", "blk", "tov", "pf", "game_score",
+          "fga", "fg3a", "fta", "fg_pct", "fg3_pct", "ft_pct",
+          "opp_id", "mp", "game_season", "date_game", "game_location"
+      ];
 
-    await page.close();
+      const advStatsToExtract = [
+          "ts_pct", "efg_pct", "orb_pct", "drb_pct", "trb_pct", "ast_pct", 
+          "stl_pct", "blk_pct", "tov_pct", "usg_pct", "off_rtg", "def_rtg", 
+          "gmsc", "bpm"
+      ];
 
-    const [pts, ast, trb, orb, drb, stl, blk, tov, pf, game_score,
-      fga, fg3a, fta, fgPct, fg3Pct, ftPct,
-      opp_teams, minutes_played, game_numbers, game_dates, game_locations] = extractedStats;
+      const extractedStats = await Promise.all(
+          statsToExtract.map(stat => extractStatGenLog(page, stat))
+      );
 
-    return {
-      playerName,
-      team,
-      year,
-      pts, ast, trb, orb, drb, stl, blk, tov, pf, game_score,
-      fga, fg3a, fta, fgPct, fg3Pct, ftPct,
-      opp_teams, minutes_played, game_numbers, game_dates, game_locations
-    };
+      // Navigate to the advanced stats page using the same page instance
+      await page.goto(playerAdvUrl, { waitUntil: 'networkidle2' });
+
+      const extractedAdvStats = await Promise.all(
+          advStatsToExtract.map(stat => extractStatGenLog(page, stat))
+      );
+
+      await page.close();
+
+      const [pts, ast, trb, orb, drb, stl, blk, tov, pf, game_score,
+          fga, fg3a, fta, fgPct, fg3Pct, ftPct,
+          opp_teams, minutes_played, game_numbers, game_dates, game_locations] = extractedStats;
+
+      const [
+          ts_pct, efg_pct, orb_pct, drb_pct, trb_pct, ast_pct, 
+          stl_pct, blk_pct, tov_pct, usg_pct, off_rtg, def_rtg, bpm
+      ] = extractedAdvStats;
+
+      return {
+          playerName,
+          team,
+          pts, ast, trb, orb, drb, stl, blk, tov, pf, game_score,
+          fga, fg3a, fta, fgPct, fg3Pct, ftPct,
+          opp_teams, minutes_played, game_numbers, game_dates, game_locations,
+          usg_pct, off_rtg, ts_pct, efg_pct, orb_pct, drb_pct, trb_pct, ast_pct, 
+          stl_pct, blk_pct, tov_pct, def_rtg, bpm
+      };
 
   } catch (error) {
-    console.error(`Error processing player ${playerName} for year ${year}:`, error);
-    return null;
+      console.error(`Error processing player ${playerName} for year ${year}:`, error);
+      return null;
   }
 };
+
 
 const saveToCSV = async (data) => {
     const filePath = `./csv-files/player_stats.csv`;
@@ -105,24 +128,86 @@ const saveToCSV = async (data) => {
 };
 
 const run = async () => {
-    const browser = await launchBrowser();
+  const browser = await launchBrowser();
 
-    const team = 'ATL'; 
-    const name = 'Trae Young';
-    const allResults = [];
-    
-    for (let i = 2020; i <= 2025; i++){
-        const result = await processPlayer(browser, team, name, i);
-        if (result) {
-            allResults.push(result);
-        }
-    }
-
-    if (allResults.length > 0) {
-        await saveToCSV(allResults, name);
-    }
-
-    await browser.close();
-};
+  const team = 'ATL'; 
+  const name = 'Trae Young';
+  const allResults = [];
   
+  for (let i = 2020; i <= 2025; i++) {
+      const result = await processPlayer(browser, team, name, i);
+      if (result) {
+          allResults.push(result);
+      }
+  }
+
+  
+  if (allResults.length > 0) {
+
+    const flattenedResults = [];
+
+    //maybe get rid of dnp
+
+    allResults.forEach(playerResult => {
+      const maxGames = playerResult.game_numbers.length;
+  
+      for (let gameNumber = 0, statIndex = 0; gameNumber < maxGames; gameNumber++) {
+          const gameNum = playerResult.game_numbers[gameNumber];
+  
+          const baseData = {
+              playerName: playerResult.playerName,
+              team: playerResult.team,
+              year: playerResult.year,
+              game_date: playerResult.game_dates?.[gameNumber] || "N/A",
+              game_number: gameNum || "N/A"
+          };
+  
+          if (!gameNum) {
+              // "DNP" game handling
+              flattenedResults.push({
+                  ...baseData,
+                  ...Object.fromEntries([
+                      "pts", "ast", "trb", "orb", "drb", 
+                      "stl", "blk", "tov", "pf", "game_score",
+                      "fga", "fg3a", "fta", "fgPct", "fg3Pct", "ftPct",
+                      "opp_team", "minutes_played", "game_location", "ts_pct", 
+                      "efg_pct", "orb_pct", "drb_pct", "trb_pct", "ast_pct", 
+                      "stl_pct", "blk_pct", "tov_pct", "usg_pct", "off_rtg", "def_rtg", "bpm"
+                  ].map(stat => [stat, stat === "minutes_played" ? "0" : "DNP"]))
+              });
+          } else {
+              // Normal game data handling with a loop
+              const statsToExtract = [
+                  "pts", "ast", "trb", "orb", "drb", 
+                  "stl", "blk", "tov", "pf", "game_score",
+                  "fga", "fg3a", "fta", "fgPct", "fg3Pct", "ftPct",
+                  "opp_teams", "minutes_played", "game_locations", "ts_pct", 
+                  "efg_pct", "orb_pct", "drb_pct", "trb_pct", "ast_pct", 
+                  "stl_pct", "blk_pct", "tov_pct", "usg_pct", "off_rtg", "def_rtg", 
+                  "gmsc", "bpm"
+              ];
+  
+              const extractedStats = Object.fromEntries(
+                  statsToExtract.map(stat => [
+                      stat === "opp_teams" ? "opp_team" : stat, 
+                      playerResult[stat]?.[statIndex] || "N/A"
+                  ])
+              );
+  
+              flattenedResults.push({
+                  ...baseData,
+                  ...extractedStats
+              });
+  
+              statIndex++;
+          }
+      }
+  });  
+
+    await saveToCSV(flattenedResults);
+}
+
+  await browser.close();
+};
+
 run();
