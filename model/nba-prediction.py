@@ -84,20 +84,40 @@ grid_search.fit(X, y)
 # Best model from hyperparameter tuning
 best_model = grid_search.best_estimator_
 
-# Split data for final evaluation
-X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, shuffle=False)
+# Fit and predict for the 5 most recent games
+print("\nPredicted vs Actual Rebounds for the 5 Most Recent Games:")
+for i in range(5, 0, -1):
+    train_data = player_data.iloc[:-i]
+    test_data = player_data.iloc[[-i]]
+    
+    X_train = train_data[features].select_dtypes(include=[np.number])
+    y_train = train_data[target]
+    
+    X_test = test_data[features].select_dtypes(include=[np.number])
+    y_actual = test_data[target].values[0]
+    
+    # Check if X_test is not empty
+    if X_test.empty:
+        print(f"Game {len(player_data) - i}: Skipped due to empty test features.")
+        continue
+    
+    # Align columns
+    X_test = X_test.reindex(columns=X_train.columns, fill_value=0)
+    
+    # Impute and scale
+    X_train = pd.DataFrame(imputer.fit_transform(X_train), columns=X_train.columns)
+    X_test = pd.DataFrame(imputer.transform(X_test), columns=X_test.columns)
+    
+    X_train = pd.DataFrame(scaler.fit_transform(X_train), columns=X_train.columns)
+    X_test = pd.DataFrame(scaler.transform(X_test), columns=X_test.columns)
+    
+    # Fit and predict
+    best_model.fit(X_train, y_train)
+    y_pred = best_model.predict(X_test)[0]
+    
+    print(f"Game {len(player_data) - i}: Predicted = {y_pred:.2f}, Actual = {y_actual}")
 
-# Evaluate the model
-y_pred = best_model.predict(X_test)
-mae = mean_absolute_error(y_test, y_pred)
-rmse = np.sqrt(mean_squared_error(y_test, y_pred))
-r2 = r2_score(y_test, y_pred)
-
-print(f'MAE: {mae}')
-print(f'RMSE: {rmse}')
-print(f'R²: {r2}')
-
-# Predict for the next game using median instead of mean
+# Make the prediction for the next game using median instead of mean
 recent_games = player_data.iloc[-10:]
 next_game_features = recent_games[features].select_dtypes(include=[np.number]).median().to_frame().T
 
@@ -107,4 +127,4 @@ next_game_features_scaled = pd.DataFrame(scaler.transform(next_game_features), c
 
 # Make the prediction for total rebounds with a minimum threshold of 1
 next_game_prediction = max(1, best_model.predict(next_game_features_scaled)[0])
-print(f'Prediction for Total Rebounds in the Next Game: {next_game_prediction}')
+print(f'\nPrediction for Total Rebounds in the Next Game: {next_game_prediction}')
