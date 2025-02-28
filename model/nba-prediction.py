@@ -2,24 +2,17 @@ import pandas as pd
 import numpy as np
 from sklearn.ensemble import GradientBoostingRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from sklearn.preprocessing import MinMaxScaler
+from sklearn.preprocessing import MinMaxScaler, PolynomialFeatures
 from sklearn.impute import SimpleImputer
-from sklearn.model_selection import TimeSeriesSplit, GridSearchCV
+from sklearn.model_selection import train_test_split, TimeSeriesSplit, GridSearchCV
 import warnings
 
 # Suppress warnings
 warnings.filterwarnings('ignore', category=UserWarning, module='sklearn')
 
-# Load the player and team statistics data
+# Load the player statistics data
 player_file_path = r'C:\Users\jjbec\OneDrive\Desktop\SGAI\csv-files\player_stats.csv'
-team_file_path = r'C:\Users\jjbec\OneDrive\Desktop\SGAI\csv-files\team_stats.csv'
-
 player_data = pd.read_csv(player_file_path)
-team_data = pd.read_csv(team_file_path)
-
-# Standardize column names to avoid KeyErrors
-team_data.columns = team_data.columns.str.strip().str.upper()
-player_data.columns = player_data.columns.str.strip().str.upper()
 
 # Handle 'DNP' and missing YEAR values
 player_data = player_data.replace('DNP', np.nan)
@@ -56,85 +49,62 @@ player_data['TRB_Rolling_Mean_5'] = player_data['TRB'].rolling(window=5, min_per
 player_data['TRB_Rolling_Median_5'] = player_data['TRB'].rolling(window=5, min_periods=1).median()
 player_data['Composite_Rolling_Mean_5'] = player_data['Composite_Score'].rolling(window=5, min_periods=1).mean()
 
-# Manual input for the next game's team and opponent statistics
-print("\nEnter the stats for the next game:")
-team_reb = float(input("Player's Team Rebounds per Game (TEAM_REB): "))
-opp_reb = float(input("Opponent Rebounds per Game (OPP_REB): "))
-opp_def_rtg = float(input("Opponent Defensive Rating (DEF_RTG): "))
-opp_pace = float(input("Opponent Pace of Play (PACE): "))
-
-# Add these as new columns to the player_data
-player_data['TEAM_REB'] = team_reb
-player_data['OPP_REB'] = opp_reb
-player_data['OPP_DEF_RTG'] = opp_def_rtg
-player_data['OPP_PACE'] = opp_pace
-
-# Adding combined metrics (averages of both teams' metrics)
-player_data['AVG_TRB'] = (player_data['TEAM_REB'] + player_data['OPP_REB']) / 2
-player_data['AVG_DEF_RTG'] = (player_data['OFF_RTG'] + player_data['OPP_DEF_RTG']) / 2
-player_data['AVG_PACE'] = (player_data['MINUTES_PLAYED'] + player_data['OPP_PACE']) / 2
-
 # Prepare input and output for the model
 features = [col for col in player_data.columns if col not in ['TRB', 'TEAM', 'YEAR', 'PLAYER_NAME']]
 target = 'TRB'
 
+# Ensure only numeric data is used
 X = player_data[features].select_dtypes(include=[np.number])
 y = player_data[target].fillna(0)
 
-# Scale and impute data
+# Use MinMaxScaler to keep feature values in the 0 to 1 range
 scaler = MinMaxScaler()
-imputer = SimpleImputer(strategy='mean')
-
-X = pd.DataFrame(imputer.fit_transform(X), columns=X.columns)
 X = pd.DataFrame(scaler.fit_transform(X), columns=X.columns)
 
-# Model Training with GridSearchCV
-tscv = TimeSeriesSplit(n_splits=5)
-model = GradientBoostingRegressor(random_state=42)
+# Impute missing values with the mean of the column
+imputer = SimpleImputer(strategy='mean')
+X = pd.DataFrame(imputer.fit_transform(X), columns=X.columns)
 
-grid_search = GridSearchCV(estimator=model, param_grid={
+# TimeSeriesSplit to prevent data leakage
+tscv = TimeSeriesSplit(n_splits=5)
+
+# Hyperparameter tuning with GridSearchCV
+param_grid = {
     'max_depth': [3, 4, 5],
     'n_estimators': [100, 200, 300],
     'learning_rate': [0.05, 0.1, 0.2],
     'min_samples_split': [2, 5, 10],
     'min_samples_leaf': [1, 2, 4]
-}, cv=tscv, scoring='neg_mean_absolute_error')
+}
 
+model = GradientBoostingRegressor(random_state=42)
+grid_search = GridSearchCV(estimator=model, param_grid=param_grid, cv=tscv, scoring='neg_mean_absolute_error')
 grid_search.fit(X, y)
+
+# Best model from hyperparameter tuning
 best_model = grid_search.best_estimator_
 
-# Initialize lists for evaluation metrics
-y_preds, y_actuals = [], []
+# Split data for final evaluation
+X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, shuffle=False)
 
-# Predict and evaluate the last 5 games
-print("\nPredicted vs Actual Rebounds for the 5 Most Recent Games:")
-for i in range(5, 0, -1):
-    test_data = player_data.iloc[[-i]]
-    X_test = test_data[features].select_dtypes(include=[np.number])
-    y_actual = test_data[target].values[0]
-    
-    X_test = pd.DataFrame(imputer.transform(X_test), columns=X_test.columns)
-    X_test = pd.DataFrame(scaler.transform(X_test), columns=X_test.columns)
-    
-    y_pred = best_model.predict(X_test)[0]
-    
-    y_preds.append(y_pred)
-    y_actuals.append(y_actual)
-    
-    print(f"Game {len(player_data) - i}: Predicted = {y_pred:.2f}, Actual = {y_actual}")
+# Evaluate the model
+y_pred = best_model.predict(X_test)
+mae = mean_absolute_error(y_test, y_pred)
+rmse = np.sqrt(mean_squared_error(y_test, y_pred))
+r2 = r2_score(y_test, y_pred)
 
-# Performance metrics
-print("\nModel Performance on Last 5 Games:")
-print(f"MAE: {mean_absolute_error(y_actuals, y_preds):.2f}")
-print(f"RMSE: {(mean_squared_error(y_actuals, y_preds))**0.5:.2f}")
-print(f"R²: {r2_score(y_actuals, y_preds):.2f}")
+print(f'MAE: {mae}')
+print(f'RMSE: {rmse}')
+print(f'R²: {r2}')
 
-# Predict the next game
+# Predict for the next game using median instead of mean
 recent_games = player_data.iloc[-10:]
 next_game_features = recent_games[features].select_dtypes(include=[np.number]).median().to_frame().T
 
+# Impute and scale the next game features
 next_game_features = pd.DataFrame(imputer.transform(next_game_features), columns=next_game_features.columns)
 next_game_features_scaled = pd.DataFrame(scaler.transform(next_game_features), columns=next_game_features.columns)
 
+# Make the prediction for total rebounds with a minimum threshold of 1
 next_game_prediction = max(1, best_model.predict(next_game_features_scaled)[0])
-print(f'\nPrediction for Total Rebounds in the Next Game: {next_game_prediction:.2f}')
+print(f'Prediction for Total Rebounds in the Next Game: {next_game_prediction}')

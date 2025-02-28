@@ -179,8 +179,8 @@ const saveToCSV = async (data) => {
 const run = async () => {
   const browser = await launchBrowser();
 
-  const team = 'ATL'; 
-  const name = 'Trae Young';
+  const team = 'DEN'; 
+  const name = 'Jamal Murray';
   const allResults = [];
   
   for (let i = 2020; i <= 2025; i++) {
