@@ -1,105 +1,110 @@
 import pandas as pd
 import numpy as np
-from sklearn.ensemble import RandomForestRegressor, GradientBoostingRegressor
-from sklearn.model_selection import TimeSeriesSplit, GridSearchCV
+from sklearn.ensemble import GradientBoostingRegressor
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
-from sklearn.preprocessing import StandardScaler
+from sklearn.preprocessing import MinMaxScaler, PolynomialFeatures
+from sklearn.impute import SimpleImputer
+from sklearn.model_selection import train_test_split, TimeSeriesSplit, GridSearchCV
 import warnings
 
-# Suppress warnings to improve speed
+# Suppress warnings
 warnings.filterwarnings('ignore', category=UserWarning, module='sklearn')
 
-# Load the player and team statistics data
+# Load the player statistics data
 player_file_path = r'C:\Users\jjbec\OneDrive\Desktop\SGAI\csv-files\player_stats.csv'
-
 player_data = pd.read_csv(player_file_path)
-
-# Standardize column names to match between datasets
-team_data.rename(columns={'team': 'TEAM', 'year': 'YEAR'}, inplace=True)
 
 # Handle 'DNP' and missing YEAR values
 player_data = player_data.replace('DNP', np.nan)
 player_data['YEAR'] = pd.to_numeric(player_data['YEAR'], errors='coerce')
 
 # Convert relevant columns to numeric, handling non-numeric values
-numeric_columns = ['USG_PCT', 'OFF_RTG', 'AST', 'TRB', 'TS_PCT', 'EFG_PCT', 'PTS']
+numeric_columns = ['USG_PCT', 'OFF_RTG', 'AST', 'TRB', 'TS_PCT', 'EFG_PCT', 'PTS', 'ORB', 'DRB', 'TRB_PCT']
 player_data[numeric_columns] = player_data[numeric_columns].apply(pd.to_numeric, errors='coerce')
 
-# Merge player and team data
-merged_data = pd.merge(player_data, team_data, on=['TEAM', 'YEAR'], how='left')
+# Convert 'MINUTES_PLAYED' from 'MM:SS' format to total minutes as a float
+def convert_minutes_played(minutes_str):
+    if isinstance(minutes_str, str) and ':' in minutes_str:
+        minutes, seconds = minutes_str.split(':')
+        return int(minutes) + int(seconds) / 60
+    return 0
+
+player_data['MINUTES_PLAYED'] = player_data['MINUTES_PLAYED'].apply(convert_minutes_played)
+player_data['MINUTES_PLAYED'] = pd.to_numeric(player_data['MINUTES_PLAYED'], errors='coerce').fillna(0)
 
 # Drop rows with critical missing values
-merged_data = merged_data.dropna(subset=numeric_columns)
+player_data = player_data.dropna(subset=numeric_columns)
 
-# Calculate additional features without using 'PTS'
-merged_data['Composite_Score'] = (0.6 * merged_data['USG_PCT']) + (0.4 * merged_data['OFF_RTG'])
-merged_data['AST_per_GAME'] = merged_data['AST'] / merged_data['GAME_NUMBER']
-merged_data['TRB_per_GAME'] = merged_data['TRB'] / merged_data['GAME_NUMBER']
+# Feature engineering: Adding advanced metrics
+player_data['Composite_Score'] = (
+    (0.4 * player_data['ORB']) +
+    (0.4 * player_data['DRB']) +
+    (0.1 * player_data['TRB_PCT']) +
+    (0.1 * player_data['MINUTES_PLAYED'])
+)
+player_data['EFF'] = player_data['PTS'] + (0.7 * player_data['TRB']) + (0.5 * player_data['AST'])
 
-# Calculate rolling averages and EWMA without using 'PTS'
-merged_data['PTS_20_GAMES'] = merged_data['PTS'].shift(1).rolling(window=20, min_periods=1).mean()
-merged_data['PTS_5_GAMES'] = merged_data['PTS'].shift(1).rolling(window=5, min_periods=1).mean()
-merged_data['PTS_EWMA'] = merged_data['PTS'].shift(1).ewm(span=10, adjust=False).mean()
-
-# Calculate rolling averages for team statistics
-team_rolling_features = ['srs', 'pace', 'off_rtg', 'def_rtg']
-for feature in team_rolling_features:
-    merged_data[f'{feature}_20_GAMES'] = merged_data.groupby('TEAM')[feature].shift(1).rolling(window=20, min_periods=1).mean()
-    merged_data[f'{feature}_5_GAMES'] = merged_data.groupby('TEAM')[feature].shift(1).rolling(window=5, min_periods=1).mean()
-    
-
-# Fill missing values and handle infinities
-fill_columns = ['PTS_20_GAMES', 'PTS_5_GAMES', 'PTS_EWMA'] + [f'{f}_20_GAMES' for f in team_rolling_features] + [f'{f}_5_GAMES' for f in team_rolling_features]
-merged_data[fill_columns] = merged_data[fill_columns].fillna(0)
-merged_data[fill_columns] = merged_data[fill_columns].replace([np.inf, -np.inf], 0)
-
-# Remove outlier
-merged_data = merged_data[merged_data['PTS'] < 100]
+# Adding rolling averages and medians for recent performance
+player_data['TRB_Rolling_Mean_5'] = player_data['TRB'].rolling(window=5, min_periods=1).mean()
+player_data['TRB_Rolling_Median_5'] = player_data['TRB'].rolling(window=5, min_periods=1).median()
+player_data['Composite_Rolling_Mean_5'] = player_data['Composite_Score'].rolling(window=5, min_periods=1).mean()
 
 # Prepare input and output for the model
-features = ['PTS_20_GAMES', 'PTS_5_GAMES', 'PTS_EWMA', 'srs_20_GAMES', 'pace_20_GAMES', 'off_rtg_20_GAMES', 'def_rtg_20_GAMES', 'AST_per_GAME', 'TRB_per_GAME']
-target = 'PTS'
+features = [col for col in player_data.columns if col not in ['TRB', 'TEAM', 'YEAR', 'PLAYER_NAME']]
+target = 'TRB'
 
-X = merged_data[features]
-y = merged_data[target]
+# Ensure only numeric data is used
+X = player_data[features].select_dtypes(include=[np.number])
+y = player_data[target].fillna(0)
 
-# Standardize the input features
-scaler = StandardScaler()
-X = pd.DataFrame(scaler.fit_transform(X), columns=features)
+# Use MinMaxScaler to keep feature values in the 0 to 1 range
+scaler = MinMaxScaler()
+X = pd.DataFrame(scaler.fit_transform(X), columns=X.columns)
+
+# Impute missing values with the mean of the column
+imputer = SimpleImputer(strategy='mean')
+X = pd.DataFrame(imputer.fit_transform(X), columns=X.columns)
+
+# TimeSeriesSplit to prevent data leakage
+tscv = TimeSeriesSplit(n_splits=5)
 
 # Hyperparameter tuning with GridSearchCV
-tscv = TimeSeriesSplit(n_splits=5)
-model = GradientBoostingRegressor(random_state=42)
 param_grid = {
-    'n_estimators': [500, 1000],
-    'max_depth': [20, 50],
-    'min_samples_split': [2, 5],
-    'min_samples_leaf': [1, 2],
-    'learning_rate': [0.01, 0.1]
+    'max_depth': [3, 4, 5],
+    'n_estimators': [100, 200, 300],
+    'learning_rate': [0.05, 0.1, 0.2],
+    'min_samples_split': [2, 5, 10],
+    'min_samples_leaf': [1, 2, 4]
 }
 
-grid_search = GridSearchCV(estimator=model, param_grid=param_grid, cv=tscv, n_jobs=-1, scoring='neg_mean_squared_error')
+model = GradientBoostingRegressor(random_state=42)
+grid_search = GridSearchCV(estimator=model, param_grid=param_grid, cv=tscv, scoring='neg_mean_absolute_error')
 grid_search.fit(X, y)
+
+# Best model from hyperparameter tuning
 best_model = grid_search.best_estimator_
 
-# Sequential prediction to avoid data leakage
-predicted_points = [np.nan] * 20
+# Split data for final evaluation
+X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, shuffle=False)
 
-for i in range(20, len(X)):
-    best_model.fit(X[:i], y[:i])
-    predicted_points.append(best_model.predict([X.iloc[i]])[0])
+# Evaluate the model
+y_pred = best_model.predict(X_test)
+mae = mean_absolute_error(y_test, y_pred)
+rmse = np.sqrt(mean_squared_error(y_test, y_pred))
+r2 = r2_score(y_test, y_pred)
 
-merged_data['Predicted_PTS'] = predicted_points
+print(f'MAE: {mae}')
+print(f'RMSE: {rmse}')
+print(f'R²: {r2}')
 
-# Display the last 5 actual and predicted points
-print(merged_data[['PTS', 'Predicted_PTS']].tail())
+# Predict for the next game using median instead of mean
+recent_games = player_data.iloc[-10:]
+next_game_features = recent_games[features].select_dtypes(include=[np.number]).median().to_frame().T
 
-# Calculate and display MAE, RMSE, and R² metrics (ignoring initial NaN values)
-valid_indices = ~np.isnan(predicted_points)
-mae = mean_absolute_error(y[valid_indices], np.array(predicted_points)[valid_indices])
-rmse = np.sqrt(mean_squared_error(y[valid_indices], np.array(predicted_points)[valid_indices]))
-r2 = r2_score(y[valid_indices], np.array(predicted_points)[valid_indices])
+# Impute and scale the next game features
+next_game_features = pd.DataFrame(imputer.transform(next_game_features), columns=next_game_features.columns)
+next_game_features_scaled = pd.DataFrame(scaler.transform(next_game_features), columns=next_game_features.columns)
 
-print(f'Mean Absolute Error (MAE): {mae}')
-print(f'Root Mean Squared Error (RMSE): {rmse}')
-print(f'R² (R-squared): {r2}')
+# Make the prediction for total rebounds with a minimum threshold of 1
+next_game_prediction = max(1, best_model.predict(next_game_features_scaled)[0])
+print(f'Prediction for Total Rebounds in the Next Game: {next_game_prediction}')
