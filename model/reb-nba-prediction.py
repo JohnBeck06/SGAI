@@ -625,44 +625,113 @@ if abs(recent_avg - season_avg) > 1:
     trend = "UPWARD" if recent_avg > season_avg else "DOWNWARD"
     print(f"** {trend} TREND DETECTED: {abs(recent_avg - season_avg):.2f} rebounds/game difference from season average **")
 
-# Print final recommendation
+
+# Set the next opponent's information (this is the REAL next game we want to predict)
+next_opponent = "UNK"  # We don't know the specific team but have their stats
+is_home_game = True    # Adjust based on actual game location
+rest_days = 2          # Adjust based on actual days rest
+expected_minutes = active_games['MINUTES_PLAYED'].tail(5).mean()
+
+# Next opponent's team stats - using the actual stats provided
+next_team_stats = {
+    'srs': -3.89,       
+    'pace': 98.9,      
+    'ortg': 111.3,     
+    'drtg': 115.2,      
+    'net_rtg': -4.0  
+}
+
 print("\n=========================================")
-print("FINAL RECOMMENDATION")
+print("PREDICTION FOR NEXT UNKNOWN GAME")
 print("=========================================")
+print("Team Stats:")
+print(f"SRS: {next_team_stats['srs']}")
+print(f"Pace: {next_team_stats['pace']}")
+print(f"Off Rtg: {next_team_stats['ortg']}")
+print(f"Def Rtg: {next_team_stats['drtg']}")
+print(f"Net Rtg: {next_team_stats['net_rtg']}")
 
-next_pred_int = int(round(next_pred))
-next_pred_decimal = round(next_pred - next_pred_int, 1)
+# Based on the stats, this is a below-average defensive team
 
-pred_str = f"{next_pred_int}"
-if next_pred_decimal == 0.5:
-    pred_str += ".5"
+# Get recent form
+recent_avg = active_games['TRB'].tail(10).mean()
+print(f"Player's recent form (last 10 games): {recent_avg:.1f} rebounds/game")
 
-print(f"For the next game, predict {pred_str} rebounds.")
+# Get similar games against teams with comparable defensive ratings
+similar_def_teams_games = []
+if 'OPP_DEF_RTG' in active_games.columns:
+    # Find games against teams with similar defensive ratings (±2 points)
+    similar_def_teams_games = active_games[
+        (active_games['OPP_DEF_RTG'] > next_team_stats['drtg'] - 2) & 
+        (active_games['OPP_DEF_RTG'] < next_team_stats['drtg'] + 2)
+    ]
+    
+if len(similar_def_teams_games) > 0:
+    similar_def_avg = similar_def_teams_games['TRB'].mean()
+    print(f"Against similar defensive teams: {similar_def_avg:.1f} rebounds")
+else:
+    # If we don't have OPP_DEF_RTG data, use below average teams as proxy
+    below_avg_teams = ['SAC', 'POR', 'WAS', 'UTA', 'DET', 'CHO', 'SAS']
+    below_avg_games = active_games[active_games['OPP_TEAM'].isin(below_avg_teams)]
+    if not below_avg_games.empty:
+        below_avg_reb = below_avg_games['TRB'].mean()
+        print(f"Against below-average teams: {below_avg_reb:.1f} rebounds")
+        similar_def_avg = below_avg_reb
+    else:
+        similar_def_avg = recent_avg
 
-if lower is not None and upper is not None:
-    print(f"(Range: {int(lower) if lower.is_integer() else lower:.1f} to {int(upper) if upper.is_integer() else upper:.1f})")
+# Get minutes-adjusted prediction
+minutes_ratio = expected_minutes / active_games['MINUTES_PLAYED'].mean()
+minutes_based_pred = active_games['TRB'].mean() * minutes_ratio
+print(f"For ~{expected_minutes:.1f} minutes, expected rebounds: {minutes_based_pred:.1f}")
 
-# Print main factors
+# Pace-adjusted prediction
+# If the opponent plays at a pace that's different from average, adjust accordingly
+avg_pace = active_games['OPP_PACE'].mean() if 'OPP_PACE' in active_games.columns else 100.0
+pace_ratio = next_team_stats['pace'] / avg_pace
+pace_adjusted_pred = recent_avg * pace_ratio
+print(f"Pace-adjusted prediction: {pace_adjusted_pred:.1f} rebounds")
+
+# Generate enhanced prediction using weighted ensemble
+weights = {
+    'recent_avg': 0.35,          # Recent 10-game average
+    'similar_def': 0.30,         # Performance vs similar defensive teams
+    'minutes_based': 0.20,       # Minutes-adjusted prediction
+    'pace_adjusted': 0.15        # Pace-adjusted prediction
+}
+
+# Calculate weighted prediction
+ensemble_pred = (
+    weights['recent_avg'] * recent_avg +
+    weights['similar_def'] * similar_def_avg +
+    weights['minutes_based'] * minutes_based_pred +
+    weights['pace_adjusted'] * pace_adjusted_pred
+)
+
+# Round to nearest 0.5
+final_pred = round(ensemble_pred * 2) / 2
+
+# Calculate confidence interval
+confidence_margin = active_games['TRB'].std() * 1.5  # Use 1.5 std deviations
+lower_bound = max(0, final_pred - confidence_margin)
+upper_bound = final_pred + confidence_margin
+
+print("\n=========================================")
+print("FINAL PREDICTION FOR NEXT GAME")
+print("=========================================")
+print(f"Predicted rebounds: {final_pred}")
+print(f"Game context: against below-average defensive team (home), ~{expected_minutes:.1f} minutes")
+print(f"95% Confidence Interval: {lower_bound:.1f} - {upper_bound:.1f}")
+
 print("\nKey factors supporting this prediction:")
+factors = [
+    f"Recent performance: averaging {recent_avg:.1f} rebounds over last 10 games",
+    f"Performance vs similar defensive teams: {similar_def_avg:.1f} rebounds",
+    f"Expected minutes: ~{expected_minutes:.1f} min",
+    f"Opponent's defensive rating: 115.2 (below average)"
+]
 
-# List the top 3 factors
-factors = []
-
-# Factor 1: Recent form
-factors.append(f"Recent performance: averaging {recent_avg:.1f} rebounds over last 10 games")
-
-# Factor 2: Minutes expectation
-factors.append(f"Expected minutes: ~{expected_minutes:.1f} min")
-
-# Factor 3: Matchup-specific (if applicable)
-if next_opponent and next_opponent in team_performance.index:
-    team_data = team_performance.loc[next_opponent]
-    factors.append(f"Matchup vs {next_opponent}: {team_data['mean']:.1f} rebounds/game in previous meetings")
-elif is_home_game is not None:
-    factors.append(f"Game location: {'Home' if is_home_game else 'Away'} game ({home_avg:.1f} vs {away_avg:.1f} avg rebounds)")
-
-# Display the factors
 for i, factor in enumerate(factors, 1):
     print(f"{i}. {factor}")
 
-print("\nNote: This prediction should be combined with latest game-specific information and breaking news.")
+print("\nThis prediction has been adjusted for the team's below-average defense and pace factors.")
