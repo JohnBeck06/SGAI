@@ -179,11 +179,11 @@ const saveToCSV = async (data) => {
 const run = async () => {
   const browser = await launchBrowser();
 
-  const team = 'DEN'; 
-  const name = 'Jamal Murray';
+  const team = 'HOU'; 
+  const name = 'Dillon Brooks';
   const allResults = [];
   
-  for (let i = 2020; i <= 2025; i++) {
+  for (let i = 2024; i <= 2025; i++) {
       const result = await processPlayer(browser, team, name, i);
       if (result) {
           allResults.push(result);
@@ -195,7 +195,7 @@ const run = async () => {
 
     const flattenedResults = [];
 
-    //maybe get rid of dnp
+    //FIX - GOING BASED OF TEAM FOR ALL YEARS SO IF THEY LEAVE DOES NOT WORK
 
     allResults.forEach(playerResult => {
       const maxGames = playerResult.game_numbers.length;

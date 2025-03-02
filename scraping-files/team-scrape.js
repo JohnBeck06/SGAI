@@ -157,6 +157,6 @@ const exportDataAsCSV = async (data, fileName) => {
 (async () => {
     //gets caught by bot, if more then 1 year. fix if not lazy
     const browsera = await launchBrowser();
-    await exportFinalData(browsera, 2025, 2025);
+    await exportFinalData(browsera, 2018, 2018);
     await browsera.close();
 })();
